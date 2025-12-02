@@ -1,0 +1,1111 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { 
+  School, 
+  User, 
+  FileText, 
+  Camera, 
+  Settings, 
+  LogOut, 
+  ChevronRight, 
+  Plus, 
+  Trash2, 
+  Save, 
+  Download,
+  CheckCircle,
+  Calendar,
+  MapPin,
+  Phone,
+  Mail,
+  UserCheck,
+  Loader,
+  X,
+  Database,
+  Users
+} from 'lucide-react';
+
+// --- FIREBASE IMPORTS ---
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  doc, 
+  collection, 
+  query, 
+  onSnapshot, 
+  addDoc, 
+  setDoc, 
+  deleteDoc, 
+  serverTimestamp,
+  setLogLevel,
+  getDocs 
+} from 'firebase/firestore';
+
+setLogLevel('debug'); 
+
+// Variabel Global dari Lingkungan Canvas
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+const initialAuthTokenValue = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+// --- DATA DEFAULT (Versi Single-Tenancy) ---
+
+const DEFAULT_CONFIG = {
+  schoolName: "SMA Bhakti Mulia Jakarta",
+  principalName: "Dr. H. Budi Santoso, M.Pd",
+  tagline: "Mencetak Generasi Unggul dan Berkarakter",
+  welcomeMessage: "Selamat datang di portal resmi penerimaan peserta didik baru. Kami berkomitmen mencetak lulusan yang cerdas dan berakhlak mulia.",
+  address: "Jl. Pendidikan No. 123, Jakarta Selatan",
+  phone: "(021) 555-0123",
+  email: "info@smabhaktimulia.sch.id",
+  openRegistration: true,
+  // Atur waktu tutup ke masa depan agar ada hitungan mundur
+  registrationEndDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().substring(0, 16),
+};
+
+const DEFAULT_QUESTIONS = [
+  { id: 'q1', label: 'Nama Lengkap Siswa', type: 'text', required: true, order: 0 },
+  { id: 'q2', label: 'Asal Sekolah SMP', type: 'text', required: true, order: 1 },
+  { id: 'q3', label: 'Pilihan Jurusan', type: 'select', options: ['IPA', 'IPS', 'Bahasa'], required: true, order: 2 },
+];
+
+const DEFAULT_GALLERY = [
+  { id: 'g1', url: "https://images.unsplash.com/photo-1523050854058-8df90110c9f1?auto=format&fit=crop&q=80&w=1000", caption: "Gedung Sekolah Bhakti Mulia" },
+  { id: 'g2', url: "https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&q=80&w=1000", caption: "Aktivitas Belajar di Kelas" },
+];
+
+// --- FUNGSI HELPER FIRESTORE (Diperbarui untuk Single-Tenancy) ---
+
+/**
+ * Mengembalikan referensi koleksi publik.
+ * PATH: artifacts/{appId}/public/data/{collectionName}
+ */
+const getPublicPath = (db, collectionName) => {
+  return collection(db, `artifacts/${appId}/public/data/${collectionName}`);
+};
+
+// --- KOMPONEN UTAMA ---
+
+export default function App() {
+  // State Firebase & Auth
+  const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [isDataLoading, setIsDataLoading] = useState(true);
+  const [currentUserId, setCurrentUserId] = useState(null); 
+  const [isCountdownExpired, setIsCountdownExpired] = useState(false); // State baru untuk status hitungan mundur
+
+  // State Data
+  const [view, setView] = useState('home');
+  const [notification, setNotification] = useState(null);
+  const [submissions, setSubmissions] = useState([]);
+  const [customQuestions, setCustomQuestions] = useState(DEFAULT_QUESTIONS);
+  const [gallery, setGallery] = useState(DEFAULT_GALLERY);
+  const [config, setConfig] = useState(DEFAULT_CONFIG);
+  
+  // State Admin
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminTab, setAdminTab] = useState('applicants');
+
+  // 1. Inisialisasi Firebase & Otentikasi (Diperkuat)
+  useEffect(() => {
+    if (!firebaseConfig) {
+      console.error("Firebase config tidak tersedia.");
+      return;
+    }
+    
+    let isMounted = true;
+    
+    try {
+      const app = initializeApp(firebaseConfig);
+      const firestore = getFirestore(app);
+      const userAuth = getAuth(app);
+      
+      setDb(firestore);
+      setAuth(userAuth);
+
+      const attemptSignIn = async () => {
+        try {
+          // Selalu coba sign-in awal, baik dengan token khusus atau anonim
+          if (initialAuthTokenValue) {
+            const userCredential = await signInWithCustomToken(userAuth, initialAuthTokenValue);
+            if(isMounted) setCurrentUserId(userCredential.user.uid);
+          } else {
+            const userCredential = await signInAnonymously(userAuth);
+            if(isMounted) setCurrentUserId(userCredential.user.uid);
+          }
+        } catch (e) {
+          console.error("Gagal otentikasi awal:", e);
+        } finally {
+          // Set isAuthReady setelah upaya sign-in awal selesai
+          if (isMounted) setIsAuthReady(true);
+        }
+      };
+      
+      // onAuthStateChanged akan memastikan state pengguna diperbarui,
+      // tetapi kita tetap memanggil attemptSignIn() untuk inisiasi pertama
+      onAuthStateChanged(userAuth, (user) => {
+        if(isMounted) setCurrentUserId(user?.uid || null);
+      });
+
+      attemptSignIn();
+
+    } catch (e) {
+      console.error("Gagal inisialisasi Firebase:", e);
+      if (isMounted) setIsAuthReady(true); // Set true agar aplikasi tetap berjalan meski tanpa DB
+    }
+    
+    return () => { isMounted = false; };
+  }, []);
+
+  // 2. Ambil Data dari Firestore (Hanya berjalan saat AuthReady dan DB siap)
+  useEffect(() => {
+    if (!isAuthReady || !db) return;
+    
+    setIsDataLoading(true);
+
+    // --- Ambil Konfigurasi Sekolah ---
+    const configRef = doc(getPublicPath(db, 'config'), 'school_config');
+    const unsubscribeConfig = onSnapshot(configRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setConfig(prev => ({ ...DEFAULT_CONFIG, ...docSnap.data() }));
+      } else {
+        // Hanya tulis default jika dokumen tidak ada
+        setDoc(configRef, DEFAULT_CONFIG, { merge: true }).catch(e => console.error("Gagal set default config:", e));
+        setConfig(DEFAULT_CONFIG);
+      }
+      setIsDataLoading(false);
+    }, (error) => {
+      console.error("Gagal mengambil config:", error);
+      setIsDataLoading(false);
+    });
+
+    // --- Ambil Pertanyaan Formulir ---
+    const questionsCollectionRef = getPublicPath(db, 'questions');
+    getDocs(questionsCollectionRef).then(snapshot => {
+      if (snapshot.empty) {
+        console.log(`Menambahkan pertanyaan default...`);
+        DEFAULT_QUESTIONS.forEach(q => addDoc(questionsCollectionRef, q).catch(e => console.error("Gagal add default question:", e)));
+      }
+    }).catch(e => console.error("Gagal cek pertanyaan:", e));
+    
+    const unsubscribeQuestions = onSnapshot(query(questionsCollectionRef), (snapshot) => {
+      setCustomQuestions(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (error) => console.error("Gagal mengambil pertanyaan:", error));
+
+
+    // --- Ambil Galeri ---
+    const galleryCollectionRef = getPublicPath(db, 'gallery');
+    getDocs(galleryCollectionRef).then(snapshot => {
+        if (snapshot.empty) {
+            console.log(`Menambahkan galeri default...`);
+            DEFAULT_GALLERY.forEach(g => addDoc(galleryCollectionRef, g).catch(e => console.error("Gagal add default gallery:", e)));
+        }
+    }).catch(e => console.error("Gagal cek galeri:", e));
+
+    const unsubscribeGallery = onSnapshot(query(galleryCollectionRef), (snapshot) => {
+      setGallery(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (error) => console.error("Gagal mengambil galeri:", error));
+    
+    // Ambil Data Pendaftar
+    const submissionsCollectionRef = getPublicPath(db, 'submissions');
+    const unsubscribeSubmissions = onSnapshot(query(submissionsCollectionRef), (snapshot) => {
+      setSubmissions(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
+    }, (error) => console.error("Gagal mengambil pendaftar:", error));
+
+    // Cleanup listeners
+    return () => {
+      unsubscribeConfig();
+      unsubscribeQuestions();
+      unsubscribeGallery();
+      unsubscribeSubmissions();
+    };
+  }, [isAuthReady, db]); // Dipicu ulang saat isAuthReady menjadi true
+
+  // Fungsi Notifikasi
+  const showNotify = useCallback((message, type = 'success') => {
+    setNotification({ message, type });
+    setTimeout(() => setNotification(null), 3000);
+  }, []);
+
+  // --- KOMPONEN HITUNG MUNDUR ---
+
+  const CountdownTimer = ({ targetDate, onExpired }) => {
+    const calculateTimeLeft = useCallback(() => {
+      if (!targetDate) return { days: 0, hours: 0, minutes: 0, seconds: 0, expired: true };
+      const difference = +new Date(targetDate) - +new Date();
+      let timeLeft = {};
+
+      if (difference > 0) {
+        timeLeft = {
+          days: Math.floor(difference / (1000 * 60 * 60 * 24)),
+          hours: Math.floor((difference / (1000 * 60 * 60)) % 24),
+          minutes: Math.floor((difference / 1000 / 60) % 60),
+          seconds: Math.floor((difference / 1000) % 60),
+          expired: false,
+        };
+      } else {
+        timeLeft = { days: 0, hours: 0, minutes: 0, seconds: 0, expired: true };
+      }
+      return timeLeft;
+    }, [targetDate]);
+
+    const [timeLeft, setTimeLeft] = useState(calculateTimeLeft());
+
+    useEffect(() => {
+      if (!targetDate) return;
+      const timer = setInterval(() => {
+        const newTimeLeft = calculateTimeLeft();
+        setTimeLeft(newTimeLeft);
+        if (newTimeLeft.expired) {
+          clearInterval(timer);
+          onExpired(true); // Panggil callback ketika hitungan mundur berakhir
+        } else {
+          onExpired(false); // Pastikan state eksternal diperbarui
+        }
+      }, 1000);
+
+      return () => clearInterval(timer);
+    }, [targetDate, calculateTimeLeft, onExpired]);
+
+    // Update state eksternal saat komponen pertama kali dimuat
+    useEffect(() => {
+        onExpired(timeLeft.expired);
+    }, [onExpired, timeLeft.expired]);
+
+
+    const { days, hours, minutes, seconds, expired } = timeLeft;
+    
+    if (expired || !config.openRegistration) {
+      return (
+        <div className="text-center p-3 bg-red-600 rounded-lg shadow-xl">
+          <p className="text-sm font-extrabold text-white">PENDAFTARAN DITUTUP</p>
+        </div>
+      );
+    }
+    
+    const TimerBlock = ({ value, label }) => (
+      <div className="flex flex-col items-center p-2 rounded-lg w-16 md:w-20">
+        <span className="text-3xl md:text-4xl font-extrabold text-white leading-tight">{String(value).padStart(2, '0')}</span>
+        <span className="text-xs font-medium text-yellow-400 uppercase">{label}</span>
+      </div>
+    );
+
+    return (
+      <div className="p-3 md:p-4 bg-blue-700/80 rounded-xl shadow-2xl backdrop-blur-sm border border-blue-600">
+        <p className="text-center text-xs font-semibold text-white mb-2 uppercase tracking-wider">WAKTU TERSISA</p>
+        <div className="flex justify-center space-x-2 md:space-x-3">
+          <TimerBlock value={days} label="Hari" />
+          <TimerBlock value={hours} label="Jam" />
+          <TimerBlock value={minutes} label="Menit" />
+          <TimerBlock value={seconds} label="Detik" />
+        </div>
+      </div>
+    );
+  };
+  
+  // --- NAVIGASI & LAYOUT ---
+
+  const LoadingScreen = () => (
+    <div className="flex flex-col items-center justify-center min-h-screen bg-gray-50 text-blue-900">
+      <Loader className="h-12 w-12 animate-spin mb-4" />
+      <p className="text-xl font-semibold">Memuat Data Sekolah...</p>
+      <p className="text-sm text-gray-500 mt-2">Memastikan koneksi database dan otentikasi...</p>
+    </div>
+  );
+
+  const Navbar = () => (
+    <nav className="bg-white shadow-md sticky top-0 z-50">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex justify-between h-16">
+          <div className="flex items-center cursor-pointer" onClick={() => setView('home')}>
+            <School className="h-8 w-8 text-blue-900" />
+            <div className="ml-3">
+              <h1 className="text-xl font-bold text-blue-900 leading-tight">{config.schoolName}</h1>
+              <p className="text-xs text-gray-500 font-medium">{config.tagline}</p>
+            </div>
+          </div>
+          <div className="flex items-center space-x-4">
+             <button onClick={() => setView('home')} className={`hidden md:block px-3 py-2 rounded-md text-sm font-medium ${view === 'home' ? 'text-blue-900' : 'text-gray-600 hover:text-blue-900'}`}>Beranda</button>
+             <button onClick={() => setView(isAdmin ? 'admin-dashboard' : 'admin-login')} className="flex items-center text-gray-500 hover:text-blue-900">
+               <Settings className="h-5 w-5" />
+             </button>
+          </div>
+        </div>
+      </div>
+    </nav>
+  );
+
+  // --- HALAMAN UTAMA ---
+  const LandingPage = () => (
+    <div className="animate-fade-in">
+      {/* Hero Section */}
+      <div className="relative bg-blue-900 text-white overflow-hidden">
+        <div className="absolute inset-0 opacity-20 bg-pattern"></div>
+        <div className="max-w-7xl mx-auto px-4 py-16 sm:px-6 lg:px-8 relative z-10 flex flex-col md:flex-row items-center">
+          <div className="md:w-1/2 mb-10 md:mb-0">
+            <h2 className="text-4xl md:text-5xl font-extrabold tracking-tight mb-4">
+              PPDB Online <br/>
+              <span className="text-yellow-400">{config.schoolName}</span>
+            </h2>
+            <p className="text-xl text-blue-100 mb-8 max-w-lg">
+              {config.tagline}
+            </p>
+            {/* LOGIKA PERUBAHAN UTAMA DI SINI */}
+            {config.openRegistration && isCountdownExpired ? (
+              // Tombol muncul HANYA jika Pendaftaran BUKA dan Countdown HABIS
+              <button 
+                onClick={() => setView('register')}
+                // Tambahkan animasi denyut nadi di sini
+                className="bg-yellow-500 text-blue-900 hover:bg-yellow-400 font-bold py-3 px-8 rounded-full shadow-lg transform transition hover:scale-105 flex items-center animate-pulse-breathe"
+              >
+                DAFTAR SEKARANG <ChevronRight className="ml-2 h-5 w-5" />
+              </button>
+            ) : config.openRegistration && !isCountdownExpired ? (
+              // Tampilkan pesan "Pendaftaran Belum Dibuka" jika countdown masih berjalan
+              <div className="inline-block bg-white text-blue-900 px-6 py-3 rounded-full font-bold shadow-lg">
+                Pendaftaran Akan Dibuka!
+              </div>
+            ) : (
+              // Pendaftaran Ditutup oleh Admin
+              <div className="inline-block bg-red-500 text-white px-6 py-3 rounded-full font-bold">
+                Pendaftaran Ditutup
+              </div>
+            )}
+          </div>
+          <div className="md:w-1/2 flex justify-center mt-8 md:mt-0">
+            <CountdownTimer 
+                targetDate={config.registrationEndDate} 
+                onExpired={setIsCountdownExpired} // Meneruskan setter state
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Info Cards */}
+      <div className="max-w-7xl mx-auto px-4 -mt-10 relative z-20">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {[
+            { icon: <Calendar className="h-8 w-8 text-blue-600" />, title: "Tanggal Tutup", desc: new Date(config.registrationEndDate).toLocaleString('id-ID') },
+            { icon: <FileText className="h-8 w-8 text-blue-600" />, title: "Jumlah Pendaftar", desc: `${submissions.length} Calon Siswa` },
+            { icon: <CheckCircle className="h-8 w-8 text-blue-600" />, title: "Status Sekolah", desc: "Terakreditasi A (Sangat Baik)" }
+          ].map((item, idx) => (
+            <div key={idx} className="bg-white p-6 rounded-xl shadow-lg border border-gray-100 flex flex-col items-center text-center">
+              <div className="bg-blue-50 p-3 rounded-full mb-4">{item.icon}</div>
+              <h3 className="text-lg font-bold text-gray-900">{item.title}</h3>
+              <p className="text-gray-600 text-sm mt-2">{item.desc}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Sambutan Kepala Sekolah */}
+      <div className="max-w-7xl mx-auto px-4 py-16">
+        <div className="bg-blue-50 rounded-2xl p-8 md:p-12 flex flex-col md:flex-row items-center gap-8">
+           <div className="md:w-1/3 flex justify-center">
+             <div className="w-48 h-48 md:w-64 md:h-64 rounded-full bg-blue-200 flex items-center justify-center overflow-hidden border-4 border-white shadow-xl">
+                <UserCheck className="h-24 w-24 text-blue-400" />
+             </div>
+           </div>
+           <div className="md:w-2/3">
+              <h3 className="text-blue-600 font-bold uppercase tracking-wider mb-2">Sambutan Kepala Sekolah</h3>
+              <h2 className="text-3xl font-bold text-gray-900 mb-4">{config.principalName}</h2>
+              <div className="h-1 w-20 bg-yellow-400 mb-6"></div>
+              <p className="text-gray-700 text-lg leading-relaxed italic">
+                "{config.welcomeMessage}"
+              </p>
+           </div>
+        </div>
+      </div>
+
+      {/* Gallery Section */}
+      <div className="max-w-7xl mx-auto px-4 py-20 bg-white">
+        <div className="text-center mb-12">
+          <h2 className="text-3xl font-bold text-gray-900">Galeri {config.schoolName}</h2>
+          <p className="text-gray-600 mt-2">Intip keseruan aktivitas siswa-siswi kami</p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {gallery.map((img, idx) => (
+            <div key={img.id} className="group relative h-64 rounded-xl overflow-hidden cursor-pointer shadow-md">
+              <img 
+                src={img.url} 
+                alt={img.caption} 
+                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                onError={(e) => e.target.src = "https://placehold.co/400x300/a8a29e/ffffff?text=FOTO+HILANG"} 
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-6">
+                <p className="text-white font-medium">{img.caption}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      
+      {/* Footer */}
+      <footer className="bg-gray-900 text-gray-300 py-12">
+        <div className="max-w-7xl mx-auto px-4 grid md:grid-cols-2 gap-8">
+          <div>
+            <div className="flex items-center text-white mb-4">
+              <School className="h-6 w-6 mr-2" />
+              <span className="text-xl font-bold">{config.schoolName}</span>
+            </div>
+            <p className="mb-4 text-sm max-w-xs">{config.tagline}</p>
+          </div>
+          <div className="flex flex-col space-y-2 text-sm">
+            <div className="flex items-center"><MapPin className="h-4 w-4 mr-2" /> {config.address}</div>
+            <div className="flex items-center"><Phone className="h-4 w-4 mr-2" /> {config.phone}</div>
+            <div className="flex items-center"><Mail className="h-4 w-4 mr-2" /> {config.email}</div>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+
+  // --- HALAMAN FORMULIR PENDAFTARAN ---
+  const RegistrationForm = () => {
+    const [formData, setFormData] = useState({});
+    const [loading, setLoading] = useState(false);
+
+    // Cek status pendaftaran saat ini (mengambil dari state isCountdownExpired)
+    const isRegistrationClosed = !config.openRegistration || !isCountdownExpired;
+    
+    if (isRegistrationClosed) {
+      return (
+         <div className="flex flex-col items-center justify-center min-h-[80vh] px-4 text-center">
+             <div className="bg-red-100 p-6 rounded-full mb-6">
+                <X className="h-16 w-16 text-red-600" />
+             </div>
+             <h3 className="text-3xl font-bold text-red-600 mb-4">Pendaftaran Ditutup</h3>
+             <p className="text-gray-600 max-w-md">Mohon maaf, pendaftaran untuk {config.schoolName} saat ini tidak dibuka.</p>
+             <button onClick={() => setView('home')} className="mt-8 bg-white border-2 border-gray-200 text-gray-700 hover:border-blue-500 hover:text-blue-600 font-bold py-3 px-8 rounded-full transition">
+                Kembali ke Beranda
+             </button>
+         </div>
+      );
+    }
+    
+    const handleChange = (label, value) => {
+      setFormData(prev => ({ ...prev, [label]: value }));
+    };
+
+    const handleSubmit = async (e) => {
+      e.preventDefault();
+      setLoading(true);
+
+      // --- Pengecekan Kesiapan Auth dan DB ---
+      if (!db || !isAuthReady || !auth?.currentUser) {
+          console.error("Sistem Belum Siap: Database, otentikasi, atau pengguna belum dimuat.");
+          showNotify("Sistem belum siap. Coba muat ulang halaman atau tunggu sebentar.", "error");
+          setLoading(false);
+          return;
+      }
+      
+      const newSubmission = {
+        date: serverTimestamp(), 
+        status: 'Menunggu Verifikasi',
+        submitterId: currentUserId,
+        ...formData
+      };
+      
+      try {
+        await addDoc(getPublicPath(db, 'submissions'), newSubmission);
+        showNotify("Pendaftaran berhasil dikirim!", "success");
+        setView('success');
+      } catch (error) {
+        console.error("Gagal mengirim pendaftaran:", error); 
+        showNotify("Gagal mengirim data. Pastikan izin Firestore sudah benar.", "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+    
+    if (customQuestions.length === 0) {
+      return (
+         <div className="text-center p-20">
+             <h3 className="text-xl font-semibold text-red-500">Formulir Belum Dibuat</h3>
+             <p className="text-gray-600">Admin perlu mengatur pertanyaan di menu "Edit Formulir".</p>
+         </div>
+      );
+    }
+
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-12">
+        <button onClick={() => setView('home')} className="mb-6 text-gray-500 hover:text-blue-900 flex items-center text-sm font-medium">
+          &larr; Kembali ke Beranda
+        </button>
+        <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100">
+          <div className="bg-blue-900 px-8 py-6">
+            <h2 className="text-2xl font-bold text-white">Formulir Pendaftaran</h2>
+            <p className="text-blue-200 text-sm mt-1">{config.schoolName}</p>
+          </div>
+          
+          <form onSubmit={handleSubmit} className="p-8 space-y-6">
+            {customQuestions.sort((a, b) => (a.order || 0) - (b.order || 0) || (a.id > b.id ? 1 : -1)).map((q) => (
+              <div key={q.id}>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  {q.label} {q.required && <span className="text-red-500">*</span>}
+                </label>
+                {q.type === 'textarea' ? (
+                  <textarea 
+                    required={q.required}
+                    className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition"
+                    rows="3"
+                    onChange={(e) => handleChange(q.label, e.target.value)}
+                    value={formData[q.label] || ''}
+                  />
+                ) : q.type === 'select' ? (
+                  <select 
+                    required={q.required}
+                    className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 outline-none transition bg-white"
+                    onChange={(e) => handleChange(q.label, e.target.value)}
+                    value={formData[q.label] || ''}
+                  >
+                    <option value="">Pilih Opsi...</option>
+                    {q.options.map((opt, i) => <option key={`${q.id}-${i}`} value={opt}>{opt}</option>)}
+                  </select>
+                ) : (
+                  <input 
+                    type={q.type}
+                    required={q.required}
+                    className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 outline-none transition"
+                    onChange={(e) => handleChange(q.label, e.target.value)}
+                    value={formData[q.label] || ''}
+                  />
+                )}
+              </div>
+            ))}
+
+            <div className="pt-4">
+              <button 
+                type="submit" 
+                disabled={loading}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-lg shadow-lg hover:shadow-xl transition flex justify-center items-center disabled:opacity-50"
+              >
+                {loading ? <><Loader className="h-5 w-5 mr-2 animate-spin" /> Mengirim Data...</> : "Kirim Pendaftaran"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
+  // --- HALAMAN SUKSES (TIDAK BERUBAH) ---
+  const SuccessPage = () => (
+    <div className="flex flex-col items-center justify-center min-h-[80vh] px-4 text-center animate-fade-in">
+      <div className="bg-green-100 p-6 rounded-full mb-6">
+        <CheckCircle className="h-16 w-16 text-green-600" />
+      </div>
+      <h2 className="text-3xl font-bold text-gray-900 mb-2">Pendaftaran Berhasil!</h2>
+      <p className="text-gray-600 max-w-md mb-8">
+        Data Anda untuk {config.schoolName} telah kami terima.
+      </p>
+      <button 
+        onClick={() => setView('home')} 
+        className="bg-white border-2 border-gray-200 text-gray-700 hover:border-blue-500 hover:text-blue-600 font-bold py-3 px-8 rounded-full transition"
+      >
+        Kembali ke Beranda
+      </button>
+    </div>
+  );
+
+  // --- LOGIN ADMIN (TIDAK BERUBAH) ---
+  const AdminLogin = () => {
+    const [pass, setPass] = useState('');
+    const [error, setError] = useState(false);
+
+    const handleLogin = (e) => {
+      e.preventDefault();
+      // Menggunakan password statis untuk demo
+      if (pass === 'admin123') {
+        setIsAdmin(true);
+        setAdminTab('applicants'); // Reset tab saat login
+        setView('admin-dashboard');
+      } else {
+        setError(true);
+      }
+    };
+
+    return (
+      <div className="flex items-center justify-center min-h-[80vh] bg-gray-50">
+        <div className="bg-white p-8 rounded-xl shadow-lg w-full max-w-sm border border-gray-100">
+          <div className="flex justify-center mb-6">
+            <div className="bg-blue-100 p-3 rounded-full">
+              <Settings className="h-8 w-8 text-blue-600" />
+            </div>
+          </div>
+          <h2 className="text-2xl font-bold text-center text-gray-800 mb-6">Admin Panel</h2>
+          <form onSubmit={handleLogin}>
+            <div className="mb-4">
+              <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+              <input 
+                type="password" 
+                className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 outline-none"
+                placeholder="Masukkan password (admin123)"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+              />
+            </div>
+            {error && <p className="text-red-500 text-sm mb-4">Password salah.</p>}
+            <button className="w-full bg-gray-900 text-white font-bold py-2 rounded-lg hover:bg-gray-800 transition">
+              Masuk
+            </button>
+            <button type="button" onClick={() => setView('home')} className="w-full mt-3 text-sm text-gray-500 hover:text-gray-800">
+              Batal
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
+  // --- DASHBOARD ADMIN (Tidak berubah secara substansial) ---
+  const AdminDashboard = () => {
+    
+    // Sub-Komponen: Tabel Pendaftar
+    const ApplicantsTable = () => {
+      const [search, setSearch] = useState('');
+      const filtered = submissions.filter(s => {
+        const values = Object.values(s).map(v => typeof v === 'string' ? v : '').join(' ').toLowerCase();
+        return values.includes(search.toLowerCase());
+      });
+
+      const downloadCSV = () => {
+        const headers = ['ID', 'Tanggal Pendaftaran', ...customQuestions.sort((a, b) => (a.order || 0) - (b.order || 0)).map(q => q.label)];
+        
+        let csvContent = "data:text/csv;charset=utf-8," 
+          + headers.join(";") + "\n";
+        
+        csvContent += submissions.map(row => {
+          const dateString = row.date?.toDate ? row.date.toDate().toLocaleDateString('id-ID') : 'N/A';
+          const values = [row.id, dateString];
+          
+          customQuestions.sort((a, b) => (a.order || 0) - (b.order || 0)).forEach(q => {
+            const val = row[q.label] || '';
+            values.push(`"${String(val).replace(/"/g, '""')}"`); 
+          });
+          
+          return values.join(";");
+        }).join("\n");
+        
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", `data_ppdb_${config.schoolName.replace(/\s/g, '_')}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        showNotify("Data pendaftar diunduh sebagai CSV.", "success");
+      };
+
+      const getDisplayValue = (sub, label) => {
+          const value = sub[label];
+          if (Array.isArray(value)) return value.join(', ');
+          return String(value).substring(0, 50) + (String(value).length > 50 ? '...' : '');
+      }
+
+      return (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+          <div className="p-6 border-b border-gray-200 flex flex-col md:flex-row justify-between items-center gap-4">
+            <h3 className="text-lg font-bold text-gray-800 flex items-center"><Users className="h-5 w-5 mr-2 text-blue-600"/> Data Pendaftar ({submissions.length})</h3>
+            <div className="flex gap-2 w-full md:w-auto">
+              <input type="text" placeholder="Cari data..." className="pl-4 pr-4 py-2 border rounded-lg text-sm flex-grow" onChange={(e) => setSearch(e.target.value)} />
+              <button onClick={downloadCSV} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm flex items-center hover:bg-green-700"><Download className="h-4 w-4 mr-2" /> CSV</button>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-gray-50 text-gray-600 font-medium border-b">
+                <tr>
+                  <th className="px-6 py-3">Tanggal</th>
+                  {customQuestions.sort((a, b) => (a.order || 0) - (b.order || 0)).map(q => <th key={q.id} className="px-6 py-3">{q.label}</th>)}
+                  <th className="px-6 py-3">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filtered
+                  .sort((a, b) => (b.date?.toDate?.() || 0) - (a.date?.toDate?.() || 0)) 
+                  .map((sub, i) => (
+                  <tr key={sub.id} className="hover:bg-gray-50">
+                    <td className="px-6 py-4 text-gray-500">{sub.date?.toDate?.().toLocaleDateString('id-ID') || 'N/A'}</td>
+                    {customQuestions.sort((a, b) => (a.order || 0) - (b.order || 0)).map(q => <td key={`${sub.id}-${q.id}`} className="px-6 py-4 font-medium text-gray-900">{getDisplayValue(sub, q.label)}</td>)}
+                    <td className="px-6 py-4">
+                        <button 
+                            // Menggunakan jalur koleksi single-tenancy
+                            onClick={() => deleteDoc(doc(getPublicPath(db, 'submissions'), sub.id)).then(() => showNotify("Data dihapus", "success")).catch(() => showNotify("Gagal hapus data", "error"))}
+                            className="text-red-500 hover:text-red-700 transition"
+                        >
+                            <Trash2 className="h-5 w-5" />
+                        </button>
+                    </td>
+                  </tr>
+                ))}
+                {filtered.length === 0 && (
+                    <tr><td colSpan={customQuestions.length + 2} className="text-center py-8 text-gray-500">Tidak ada data pendaftar yang cocok.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    };
+
+    // Sub-Komponen: Edit Pertanyaan
+    const FormBuilder = () => {
+      if (!db) return <p>Database tidak terhubung...</p>;
+
+      const addQuestion = async () => {
+        const newQ = { label: 'Pertanyaan Baru', type: 'text', required: true, options: [], order: customQuestions.length };
+        try {
+            // Menggunakan jalur koleksi single-tenancy
+            await addDoc(getPublicPath(db, 'questions'), newQ);
+            showNotify("Pertanyaan ditambahkan!", "success");
+        } catch (e) {
+            console.error("Gagal tambah pertanyaan:", e);
+            showNotify("Gagal menambahkan pertanyaan.", "error");
+        }
+      };
+      
+      const updateQuestion = (id, field, value) => {
+        // Menggunakan jalur koleksi single-tenancy
+        const qRef = doc(getPublicPath(db, 'questions'), id);
+        const dataToUpdate = field === 'type' && value !== 'select' ? { [field]: value, options: [] } : { [field]: value };
+        setDoc(qRef, dataToUpdate, { merge: true }).catch(e => {
+            console.error("Gagal update pertanyaan:", e);
+            showNotify("Gagal memperbarui pertanyaan.", "error");
+        });
+      };
+      
+      const removeQuestion = (id) => {
+        if (customQuestions.length <= 1) {
+            showNotify("Minimal harus ada satu pertanyaan.", "error");
+            return;
+        }
+        // Menggunakan jalur koleksi single-tenancy
+        deleteDoc(doc(getPublicPath(db, 'questions'), id)).then(() => {
+            showNotify("Pertanyaan dihapus!", "success");
+        }).catch(e => {
+            console.error("Gagal hapus pertanyaan:", e);
+            showNotify("Gagal menghapus pertanyaan.", "error");
+        });
+      };
+      
+      const sortedQuestions = [...customQuestions]
+          .filter((q, index, self) => index === self.findIndex((t) => (
+              t.id === q.id
+          )))
+          .sort((a, b) => (a.order || 0) - (b.order || 0) || (a.id > b.id ? 1 : -1));
+
+      return (
+        <div className="space-y-6">
+          <div className="flex justify-between items-center">
+            <h3 className="text-xl font-bold text-gray-800">Atur Formulir Pendaftaran</h3>
+            <button onClick={addQuestion} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm flex items-center hover:bg-blue-700"><Plus className="h-4 w-4 mr-2" /> Tambah Pertanyaan</button>
+          </div>
+          <div className="space-y-4">
+            {sortedQuestions.map((q, idx) => (
+              <div key={q.id} className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex flex-col md:flex-row gap-4 items-start md:items-center">
+                <span className="text-gray-400 font-bold w-6">{idx + 1}.</span>
+                <input 
+                    type="text" 
+                    value={q.label} 
+                    onChange={(e) => updateQuestion(q.id, 'label', e.target.value)} 
+                    className="flex-grow px-3 py-2 border rounded-md" 
+                    placeholder="Label Pertanyaan"
+                />
+                <select 
+                    value={q.type} 
+                    onChange={(e) => updateQuestion(q.id, 'type', e.target.value)} 
+                    className="px-3 py-2 border rounded-md bg-white"
+                >
+                  <option value="text">Teks Singkat</option>
+                  <option value="number">Angka</option>
+                  <option value="textarea">Teks Panjang</option>
+                  <option value="select">Pilihan</option>
+                </select>
+                {q.type === 'select' && (
+                    <input 
+                        type="text" 
+                        placeholder="Opsi: A,B,C (pisahkan dengan koma)" 
+                        value={q.options.join(',')} 
+                        onChange={(e) => updateQuestion(q.id, 'options', e.target.value.split(',').map(s => s.trim()))} 
+                        className="flex-grow px-3 py-2 border rounded-md" 
+                    />
+                )}
+                <button onClick={() => removeQuestion(q.id)} className="text-red-500 hover:bg-red-50 p-2 rounded-lg"><Trash2 className="h-5 w-5" /></button>
+              </div>
+            ))}
+          </div>
+          <div className="text-sm text-gray-500 italic">Perubahan akan tersimpan otomatis.</div>
+        </div>
+      );
+    };
+
+    // Sub-Komponen: Kelola Galeri
+    const GalleryManager = () => {
+      if (!db) return <p>Database tidak terhubung...</p>;
+      const [newUrl, setNewUrl] = useState('');
+      const [newCaption, setNewCaption] = useState('');
+
+      const addPhoto = async () => {
+        if (!newUrl) { showNotify("URL Gambar tidak boleh kosong.", "error"); return; }
+        const newPhoto = { url: newUrl, caption: newCaption || 'Foto Sekolah' };
+        try {
+            // Menggunakan jalur koleksi single-tenancy
+            await addDoc(getPublicPath(db, 'gallery'), newPhoto);
+            setNewUrl(''); setNewCaption(''); 
+            showNotify("Foto ditambahkan!", "success");
+        } catch (e) {
+            console.error("Gagal tambah foto:", e);
+            showNotify("Gagal menambahkan foto.", "error");
+        }
+      };
+      
+      const deletePhoto = async (id) => {
+        if (gallery.length <= 1) { showNotify("Minimal harus ada satu foto di galeri.", "error"); return; }
+        try {
+            // Menggunakan jalur koleksi single-tenancy
+            await deleteDoc(doc(getPublicPath(db, 'gallery'), id));
+            showNotify("Foto dihapus!", "success");
+        } catch (e) {
+            console.error("Gagal hapus foto:", e);
+            showNotify("Gagal menghapus foto.", "error");
+        }
+      };
+
+      return (
+        <div className="space-y-6">
+           <h3 className="text-xl font-bold text-gray-800">Manajemen Galeri</h3>
+           <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+              <div className="md:col-span-2">
+                 <label className="block text-sm font-medium text-gray-600 mb-1">URL Gambar</label>
+                 <input type="text" placeholder="https://..." value={newUrl} onChange={(e) => setNewUrl(e.target.value)} className="px-4 py-2 border rounded-lg w-full"/>
+              </div>
+              <div>
+                 <label className="block text-sm font-medium text-gray-600 mb-1">Keterangan</label>
+                 <input type="text" placeholder="Misalnya: Laboratorium Komputer" value={newCaption} onChange={(e) => setNewCaption(e.target.value)} className="px-4 py-2 border rounded-lg w-full"/>
+              </div>
+              <button onClick={addPhoto} className="bg-blue-600 text-white rounded-lg font-medium py-2 hover:bg-blue-700">Tambah Foto</button>
+           </div>
+           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {gallery.map((img) => (
+                <div key={img.id} className="relative group rounded-xl overflow-hidden shadow-sm border border-gray-100">
+                  <img 
+                    src={img.url} 
+                    alt={img.caption} 
+                    className="w-full h-48 object-cover" 
+                    onError={(e) => e.target.src = "https://placehold.co/400x300/a8a29e/ffffff?text=FOTO+HILANG"} 
+                  />
+                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                    <button onClick={() => deletePhoto(img.id)} className="bg-red-600 text-white p-2 rounded-full hover:bg-red-700"><Trash2 className="h-5 w-5" /></button>
+                  </div>
+                  <div className="p-3 bg-white"><p className="text-sm font-medium truncate">{img.caption}</p></div>
+                </div>
+              ))}
+           </div>
+        </div>
+      );
+    };
+
+    // Sub-Komponen: Pengaturan Sekolah
+    const SchoolSettings = () => {
+      if (!db) return <p>Database tidak terhubung...</p>;
+      const [localConfig, setLocalConfig] = useState(config);
+      const [isSaving, setIsSaving] = useState(false);
+      
+      const handleChange = (key, val) => {
+        setLocalConfig(prev => ({ ...prev, [key]: val }));
+      };
+
+      const handleSave = async () => {
+        setIsSaving(true);
+        try {
+          // Menggunakan jalur dokumen config single-tenancy
+          const configRef = doc(getPublicPath(db, 'config'), 'school_config');
+          await setDoc(configRef, localConfig, { merge: true });
+          showNotify("Profil Sekolah berhasil disimpan!", "success");
+        } catch (e) {
+          console.error("Gagal simpan konfigurasi:", e);
+          showNotify("Gagal menyimpan profil. Coba lagi.", "error");
+        } finally {
+          setIsSaving(false);
+        }
+      };
+
+      useEffect(() => {
+        setLocalConfig(config);
+      }, [config]);
+
+      return (
+        <div className="space-y-6">
+          <div className="flex justify-between items-center">
+             <h3 className="text-xl font-bold text-gray-800">Pengaturan & Profil Sekolah</h3>
+             <button onClick={handleSave} disabled={isSaving} className="bg-blue-600 text-white px-6 py-2 rounded-lg font-bold shadow hover:bg-blue-700 flex items-center disabled:opacity-50">
+               {isSaving ? <Loader className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />} Simpan Perubahan
+             </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+              <h4 className="font-bold text-gray-700 border-b pb-2 mb-4">Pengaturan Pendaftaran</h4>
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1">Status Pendaftaran</label>
+                <select value={localConfig.openRegistration} onChange={(e) => handleChange('openRegistration', e.target.value === 'true')} className="w-full px-4 py-2 border rounded-lg bg-white">
+                  <option value="true">Buka</option>
+                  <option value="false">Tutup</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1 flex items-center">
+                    <Calendar className="h-4 w-4 mr-2" /> Waktu Tutup Pendaftaran (Countdown)
+                </label>
+                <input 
+                    type="datetime-local" 
+                    value={localConfig.registrationEndDate?.substring(0, 16) || ''} 
+                    onChange={(e) => handleChange('registrationEndDate', e.target.value)} 
+                    className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" 
+                />
+              </div>
+
+              <h4 className="font-bold text-gray-700 border-b pb-2 mb-4 pt-4">Informasi Utama Sekolah</h4>
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1">Nama Sekolah</label>
+                <input type="text" value={localConfig.schoolName || ''} onChange={(e) => handleChange('schoolName', e.target.value)} className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1">Tagline / Slogan</label>
+                <input type="text" value={localConfig.tagline || ''} onChange={(e) => handleChange('tagline', e.target.value)} className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" />
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+              <h4 className="font-bold text-gray-700 border-b pb-2 mb-4">Kepala Sekolah & Kontak</h4>
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1">Nama Kepala Sekolah</label>
+                <input type="text" value={localConfig.principalName || ''} onChange={(e) => handleChange('principalName', e.target.value)} className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-1">Pesan Sambutan</label>
+                <textarea rows="4" value={localConfig.welcomeMessage || ''} onChange={(e) => handleChange('welcomeMessage', e.target.value)} className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500" />
+              </div>
+              
+              <h4 className="font-bold text-gray-700 border-b pb-2 mb-4 pt-4">Kontak & Alamat</h4>
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-600 mb-1">Alamat Lengkap</label>
+                  <input type="text" value={localConfig.address || ''} onChange={(e) => handleChange('address', e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-600 mb-1">Nomor Telepon</label>
+                    <input type="text" value={localConfig.phone || ''} onChange={(e) => handleChange('phone', e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-600 mb-1">Email Sekolah</label>
+                    <input type="email" value={localConfig.email || ''} onChange={(e) => handleChange('email', e.target.value)} className="w-full px-4 py-2 border rounded-lg" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="flex h-screen bg-gray-50">
+        <div className="w-64 bg-blue-900 text-blue-100 flex flex-col hidden md:flex">
+          <div className="p-6 border-b border-blue-800">
+            <h2 className="text-xl font-bold text-white">Admin Panel</h2>
+            <p className="text-xs text-blue-300">Aplikasi ID: {appId.substring(0, 8)}...</p>
+          </div>
+          
+          <div className="flex-grow p-4 space-y-2">
+            {[
+              { id: 'applicants', label: 'Data Pendaftar', icon: <User className="h-5 w-5" /> },
+              { id: 'settings', label: 'Profil Sekolah', icon: <Settings className="h-5 w-5" /> }, 
+              { id: 'form-builder', label: 'Edit Formulir', icon: <FileText className="h-5 w-5" /> },
+              { id: 'gallery', label: 'Galeri Sekolah', icon: <Camera className="h-5 w-5" /> },
+            ].map(item => (
+              <button
+                key={item.id}
+                onClick={() => setAdminTab(item.id)}
+                className={`w-full flex items-center p-3 rounded-lg transition ${adminTab === item.id ? 'bg-blue-800 text-white shadow-lg' : 'hover:bg-blue-800/50'}`}
+              >
+                {item.icon} <span className="ml-3 font-medium">{item.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="p-4 border-t border-blue-800">
+            <button onClick={() => { setIsAdmin(false); setView('home'); }} className="flex items-center text-blue-300 hover:text-white transition w-full p-2"><LogOut className="h-5 w-5 mr-2" /> Logout</button>
+          </div>
+        </div>
+
+        <div className="flex-grow overflow-y-auto p-8">
+          <h2 className="text-2xl font-bold text-gray-800 mb-6">Dashboard {config.schoolName}</h2>
+          <div className="md:hidden flex space-x-2 mb-6 overflow-x-auto pb-2">
+             {/* Navigasi Mobile */}
+             {['applicants', 'settings', 'form-builder', 'gallery'].map(t => (
+               <button key={t} onClick={() => setAdminTab(t)} className={`px-4 py-2 rounded-full text-sm whitespace-nowrap ${adminTab === t ? 'bg-blue-900 text-white' : 'bg-white border'}`}>
+                 {t === 'applicants' ? 'Data' : t === 'settings' ? 'Profil' : t === 'form-builder' ? 'Formulir' : 'Galeri'}
+               </button>
+             ))}
+             <button onClick={() => { setIsAdmin(false); setView('home'); }} className="text-red-600 p-2 border rounded-full"><LogOut className="h-5 w-5"/></button>
+          </div>
+
+          {adminTab === 'applicants' && <ApplicantsTable />}
+          {adminTab === 'form-builder' && <FormBuilder />}
+          {adminTab === 'gallery' && <GalleryManager />}
+          {adminTab === 'settings' && <SchoolSettings />}
+        </div>
+      </div>
+    );
+  };
+  
+  // Tampilkan layar loading jika otentikasi atau data belum siap
+  if (!isAuthReady || isDataLoading) {
+    return <LoadingScreen />;
+  }
+
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans selection:bg-blue-100">
+      {notification && (
+        <div className={`fixed top-4 right-4 z-[60] px-6 py-3 rounded-lg shadow-xl text-white font-medium animate-bounce-in flex items-center ${notification.type === 'success' ? 'bg-green-600' : 'bg-red-600'}`}>
+            {notification.message}
+            <button onClick={() => setNotification(null)} className="ml-3"><X className="h-4 w-4" /></button>
+        </div>
+      )}
+      {view !== 'admin-dashboard' && <Navbar />}
+      <main>
+        {view === 'home' && <LandingPage />}
+        {view === 'register' && <RegistrationForm />}
+        {view === 'success' && <SuccessPage />}
+        {view === 'admin-login' && <AdminLogin />}
+        {view === 'admin-dashboard' && isAdmin && <AdminDashboard />}
+        {view === 'admin-dashboard' && !isAdmin && <AdminLogin />}
+      </main>
+      <style>{`
+        @keyframes fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fade-in 0.5s ease-out forwards; }
+        @keyframes bounce-in { 0%, 20%, 50%, 80%, 100% { transform: translateY(0); } 40% { transform: translateY(-5px); } 60% { transform: translateY(-3px); } }
+        .animate-bounce-in { animation: bounce-in 0.5s ease-out; }
+        .bg-pattern { background-image: radial-gradient(#ffffff 1px, transparent 1px); background-size: 20px 20px; }
+        
+        /* Animasi Kustom Denyut Nadi (Pulse/Breathe) untuk Tombol */
+        @keyframes pulse-breathe {
+          0%, 100% { transform: scale(1); box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1), 0 0 0 0 rgba(253, 230, 138, 0.7); }
+          50% { transform: scale(1.03); box-shadow: 0 10px 15px rgba(0, 0, 0, 0.2), 0 0 0 10px rgba(253, 230, 138, 0); }
+        }
+        .animate-pulse-breathe {
+          animation: pulse-breathe 2s infinite cubic-bezier(0.4, 0, 0.6, 1);
+        }
+      `}</style>
+    </div>
+  );
+}
